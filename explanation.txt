@@ -1,0 +1,112 @@
+# Full System Explanation: NLP-Powered UML Diagram Generator
+
+This document provides a deep, comprehensive breakdown of how the UML Diagram Generator works. It explains the architecture, the specific libraries and APIs used, the reasoning behind the redesign, and a detailed deep-dive into how the Natural Language Processing (NLP) actually extracts UML classes and relationships from raw text.
+
+---
+
+## 1. High-Level Overview
+
+The system takes plain English software requirements (e.g., "A Student has a name and email. Students can view grades and enroll in courses...") and automatically converts them into 10 different types of visual UML diagrams.
+
+We moved away from a brittle, hardcoded "rule-based" string-matching system that only worked for a specific e-commerce example, to a dynamic, Machine Learning-backed Natural Language Processing (NLP) system that can understand the *grammar* and *structure* of any sentence you give it.
+
+---
+
+## 2. Technology Stack & Key Libraries
+
+### Backend (Python)
+*   **Flask:** A lightweight web framework. It creates the server (`http://localhost:5001`) and exposes REST API endpoints (`/api/generate`) for the frontend to communicate with.
+*   **spaCy (`spacy`):** The absolute core of the new backend. spaCy is an industry-standard, production-ready Natural Language Processing (NLP) library.
+    *   **Model Used:** `en_core_web_sm` (A small, fast English neural network model).
+    *   **Purpose:** It doesn't just read words; it understands *grammar*. It can identify Nouns, Verbs, sequence dependencies, and figure out who is doing what in a sentence.
+*   **zlib & base64:** Standard Python libraries used to compress and encode the generated PlantUML text so it can be sent instantly to the PlantUML server via a URL.
+
+### Frontend (HTML/JS/CSS)
+*   Vanilla JavaScript, HTML5, CSS3. No heavy frameworks (like React or Angular) are used, keeping the project lightweight.
+*   It sends the text to the backend, receives the extracted data, and updates the UI dashboard.
+
+### External API (Rendering)
+*   **PlantUML Server (`http://www.plantuml.com/plantuml`):** We use the public PlantUML web service to convert our generated markup code into SVG image files. 
+
+---
+
+## 3. The Core Workflow (Step-by-Step Pipeline)
+
+When you click "Generate UML Diagrams", the text goes through a highly structured pipeline orchestrated by `diagram_service.py`:
+
+1.  **Text Preprocessing (`utils/text_utils.py`):**
+    *   The raw text is cleaned up. Extra spaces are removed, special characters are stripped, and quotes are normalized. We also try to extract a System Name (e.g., finding the words "The University System").
+2.  **NLP Parsing (`parsers/`):**
+    *   The cleaned text is passed to the `NLPEngine`, which loads the `spaCy` model. The text is broken down into tokens, tagged with parts of speech, and parsed.
+    *   The individual Parsers (Class, Actor, Relationship, Flow) extract the specific components.
+3.  **Intermediate Representation (IR) (`models/uml_models.py`):**
+    *   The extracted data isn't immediately drawn. It's stored in structured Python `dataclasses` (e.g., `UMLClass`, `Relationship`, `Actor`). This creates a clean "Data Model" of the software system.
+4.  **Validation & Cleanup (`validators/uml_validator.py`):**
+    *   The raw extraction is messy. The validator deduplicates entities (e.g., merging "Students" into "Student", combining their attributes), removes empty classes, and calculates a Mathematical Confidence Score.
+5.  **PlantUML Generation (`generators/`):**
+    *   The cleaned `UMLContext` is handed to 10 specific Generator classes. Each generator loops through the data and writes PlantUML syntax (e.g., `class Student { - name }`).
+    *   The text is encoded and returned to the frontend.
+
+---
+
+## 4. Deep Dive: How Classes & Attributes are Identified
+
+This is the most complex part of the system, handled by `parsers/class_parser.py` and `parsers/nlp_engine.py`. It uses a **Hybrid Approach**: a mix of spaCy's neural network parsing and strategic Regex (Regular Expressions).
+
+### Finding Candidate Classes (Nouns)
+To find classes, we don't just look for capitalized words anymore. We use spaCy's **Dependency Parsing** and **SVO (Subject-Verb-Object) Extraction**.
+
+1.  **Noun Chunks:** spaCy groups words together into noun phrases. If it sees "The new registered student", spaCy tells us the core root is "student". We mark "student" as a high-confidence class candidate.
+2.  **Subject-Verb-Object (SVO):** Our custom `nlp_engine` extracts grammar triples. If the sentence is "The Professor teaches the Course", the engine extracts `Subject: Professor`, `Verb: teach`, `Object: Course`. Both the Subject and Object are flagged as likely classes.
+3.  **Regex Fallback:** We also use standard regex to catch rigid patterns like `class [Name]` or `[Name] manages [Something]`.
+
+### Avoiding "Junk" Classes (Stop Words)
+Because NLP is aggressive, it will try to make classes out of words like "System", "It", "Data", or "Name".
+We maintain a massive `STOP_CLASSES` dictionary containing pronouns, time words, prepositions, and common attribute names (like "email", "id", "password"). Any candidate matching a stop word is instantly rejected.
+
+### Extracting Attributes (Class Properties)
+Attributes are extracted by looking at the context *around* a class candidate.
+*   **Pattern Matching:** We heavily rely on the `has a`, `contains`, or `with properties` phrases.
+*   If we see: `"A Student has a name, email, and age"`. 
+*   The Regex pattern captures the list: `name, email, and age`.
+*   We split this list, ignore stop words, and assign them as attributes to the `Student` class.
+*   **Type Inference:** We look at the words to guess the data type. "age" implies `int`, "price" implies `float`, "is_active" implies `boolean`, otherwise it defaults to `string`.
+
+### Extracting Methods (Class Actions)
+Methods are actions, which mean they are **Verbs**.
+1.  **SVO Linking:** Remember our SVO triple: `(Subject: Professor, Verb: teach, Object: Course)`. Because `Professor` is the subject performing the verb `teach`, we give the `Professor` class a method called `+ teachCourse()`.
+2.  **Modal Verbs:** We search for patterns like `[Class] can [Verb]`. E.g., "Students can view grades". We extract "view grades", clean it up, and convert it to camelCase: `+ viewGrades()`.
+
+---
+
+## 5. How Relationships Are Identified
+
+Handled by `parsers/relationship_parser.py`.
+Relationships define how classes interact. We use predefined dictionaries of verbs to figure out the *type* of UML relationship:
+
+*   **Inheritance (--)** verbs: "is a", "extends", "inherits from", "is a type of"
+*   **Composition (*--)** verbs (Strong ownership): "is part of", "belongs to", "is composed of"
+*   **Aggregation (o--)** verbs (Weak ownership): "has a", "contains", "includes"
+*   **Dependency (..>)** verbs: "uses", "depends on", "requires"
+*   **Association (-->)** verbs: Any general interaction like "manages", "communicates with".
+
+If we extract the SVO `(Subject: Customer, Verb: depends, Object: PaymentGateway)`, the Relationship Parser maps the verb "depends" to a Dependency relationship, creating a link from Customer to PaymentGateway.
+
+---
+
+## 6. How the Other 9 Diagrams Work
+
+Because we extracted a rich Data Model (`UMLContext`), we can generate the other diagrams almost for free:
+
+*   **Use Case Diagram (`actor_parser.py`):** Looks for human roles ("user", "admin", "customer") or the subjects of action sentences. It maps action phrases ("login", "view products") as Use Case bubbles connected to those actors.
+*   **Sequence & Communication Diagrams:** Uses the SVO triples to establish a timeline of messages. If $A$ verbs $B$, it draws an arrow from lifeline $A$ to lifeline $B$ with the verb as the message.
+*   **Activity Diagrams:** Parses sentences looking for Decision words ("if", "when", "whether"). E.g., "If payment succeeds, send email" creates a diamond decision branch.
+*   **Deployment Diagrams:** Uses a heuristic mapping dictionary. If a class has "user" in the name, it puts it on a "Web Server" node. If it has "database" or "product", it puts it on a "Database Server" node.
+
+---
+
+## 7. Why PlantUML? (The Architecture Shift)
+
+The original codebase had a `diagram_generators/class_diagram.py` that manually tried to draw SVG rectangles and text coordinates.
+*   **The Problem:** Calculating X and Y coordinates for boxes, connecting lines without overlapping, and drawing arrows is mathematically incredibly difficult for complex software. It requires a massive layout engine.
+*   **The Solution (PlantUML):** PlantUML is an open-source tool that handles automatic layout. We just tell it *what* the system is using a simple domain-specific language (e.g., `ClassA --> ClassB`), and PlantUML runs complex graph-rendering algorithms to output a perfectly spaced layout. By integrating it, we removed thousands of lines of layout math and vastly improved the visual quality.
